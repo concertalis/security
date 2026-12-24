@@ -1,0 +1,42 @@
+# Security
+
+> Security is a Go library for authentication and authorization: who is asking, and may they do this? It works without the framework distribution, an LLM, MCP, a network connection or telemetry.
+
+Source and full docs: https://github.com/concertalis/security
+
+## Modules
+
+- `github.com/concertalis/security`: principals, authenticators, sessions, voters, traces, CSRF tokens, rate limits, `testprincipals`, `conformance` and `descriptor`.
+- `github.com/concertalis/security/password`: Argon2id password hashing and sign-in helper.
+- `github.com/concertalis/security/jwt`: bearer token verification.
+- `github.com/concertalis/security/httpguard`: guard, cookies, CSRF HTTP layer and rate-limit mapping for `http` routes.
+
+Requires Go 1.27 or later. The root module has no dependencies.
+
+## Check and verify
+
+```sh
+xdrun ci
+```
+
+`xdrun ci` runs formatting, static analysis, linting, tests, build, security, vulnerabilities, and the docs build across all modules.
+
+## Use
+
+- Read the [guide](https://concertalis.github.io/security/guide/) for principals, sessions, passwords, bearer tokens, voters, CSRF, rate limits and the HTTP guard.
+- Start from the runnable examples in `example_test.go`, `password/`, `jwt/`, `httpguard/` and `descriptor/`.
+- Implement custom stores and check them with `conformance.SessionStore` or `conformance.RateLimitStore`.
+
+## Know what it does not do
+
+- No OAuth or OpenID Connect, passkeys, two-factor login, password reset, token issuance, key download, JWKS fetch or key rotation.
+- No SQL or Redis stores; memory stores count per process, and the guard fails closed on store errors.
+- No TLS or transport protection and no protection against XSS, DNS rebinding or open redirects. A route check does not protect an object; call `Decider.Decide` in the handler.
+- No logging, metrics or telemetry.
+
+## Docs
+
+- [Home](https://concertalis.github.io/security/): documentation home.
+- [Guide](https://concertalis.github.io/security/guide/): usage and behaviour.
+- [Glossary](https://concertalis.github.io/security/glossary/): terms used by the project.
+- [ADR 0001](https://concertalis.github.io/security/adr/0001-public-contract/): the public contract, currently proposed.

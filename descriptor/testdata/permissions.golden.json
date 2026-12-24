@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "revision": "e90c515100e5a18067a89449afaa144572b7e20a24e3a635d02107fdfa2b6f63",
+  "nodes": [
+    {
+      "id": "permission:billing.read",
+      "kind": "permission",
+      "name": "billing.read",
+      "schema_version": 1,
+      "source_span": {
+        "file": "",
+        "start_line": 0,
+        "start_column": 0,
+        "end_line": 0,
+        "end_column": 0
+      },
+      "confidence": "declared",
+      "evidence": "declared"
+    },
+    {
+      "id": "permission:users.read",
+      "kind": "permission",
+      "name": "users.read",
+      "schema_version": 1,
+      "source_span": {
+        "file": "",
+        "start_line": 0,
+        "start_column": 0,
+        "end_line": 0,
+        "end_column": 0
+      },
+      "confidence": "declared",
+      "evidence": "declared"
+    },
+    {
+      "id": "permission:users.write",
+      "kind": "permission",
+      "name": "users.write",
+      "schema_version": 1,
+      "source_span": {
+        "file": "",
+        "start_line": 0,
+        "start_column": 0,
+        "end_line": 0,
+        "end_column": 0
+      },
+      "confidence": "declared",
+      "evidence": "declared"
+    }
+  ],
+  "edges": []
+}
+
