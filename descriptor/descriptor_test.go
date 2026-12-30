@@ -2,6 +2,7 @@ package descriptor_test
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"flag"
 	"os"
@@ -92,6 +93,32 @@ func TestExportJSONIsByteStable(t *testing.T) {
 	}
 	if firstGraph.Revision != reorderedGraph.Revision {
 		t.Fatalf("revision changed with input order: %q != %q", firstGraph.Revision, reorderedGraph.Revision)
+	}
+}
+
+func TestGraphJSONPreservesSourceSpanLines(t *testing.T) {
+	graph, err := descriptor.Export([]string{"users.read"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	graph.Nodes[0].SourceSpan = descriptor.SourceSpan{File: "permissions.go", StartLine: 3, EndLine: 7}
+	data, err := graph.JSON()
+	if err != nil {
+		t.Fatal(err)
+	}
+	var document struct {
+		Nodes []struct {
+			SourceSpan struct {
+				Start int `json:"start_line"`
+				End   int `json:"end_line"`
+			} `json:"source_span"`
+		} `json:"nodes"`
+	}
+	if err := json.Unmarshal(data, &document); err != nil {
+		t.Fatal(err)
+	}
+	if len(document.Nodes) != 1 || document.Nodes[0].SourceSpan.Start != 3 || document.Nodes[0].SourceSpan.End != 7 {
+		t.Fatalf("JSON source span did not preserve distinct start and end lines: %s", data)
 	}
 }
 

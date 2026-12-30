@@ -139,7 +139,7 @@ func (v *Verifier) Verify(ctx context.Context, token string) (security.Principal
 			return nil, keyErr
 		}
 		if err := validateKeyMaterial(key); err != nil {
-			keyErr = fmt.Errorf("%w: %w", ErrInvalidToken, err)
+			keyErr = fmt.Errorf("jwt: configured key: %w", err)
 			return nil, keyErr
 		}
 		if key.Algorithm != algorithm {

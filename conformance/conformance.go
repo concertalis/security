@@ -19,10 +19,11 @@ import (
 )
 
 // SessionStore checks the SessionStore contract: create and get, duplicate
-// create, update of an existing and a missing record, that update never
-// creates, delete and idempotent delete, DeleteByPrincipal isolation, and that
-// a delete before a save leaves the session absent. The caller supplies a
-// fresh store.
+// creation, update, replacement, idempotent deletion, principal
+// isolation, and absolute and idle expiry for stores that fill within the
+// probe limit. It calls Delete and Update concurrently and checks that the
+// record stays deleted. Supply a fresh store with room for at least three
+// live records.
 func SessionStore(t testing.TB, store security.SessionStore) {
 	t.Helper()
 	if store == nil {
@@ -49,27 +50,19 @@ func SessionStore(t testing.TB, store security.SessionStore) {
 	key := func(label string) security.SessionKey {
 		return security.SessionKey(sha256.Sum256([]byte("security/conformance/session/" + label)))
 	}
-	session := func(principal security.Principal, lastUsedAt, expiresAt time.Time) security.Session {
+	session := func(principal security.Principal, createdAt time.Time) security.Session {
 		return security.Session{
-			Principal:  principal,
-			CSRFToken:  csrf,
-			CreatedAt:  now,
-			LastUsedAt: lastUsedAt,
-			ExpiresAt:  expiresAt,
+			Principal:     principal,
+			CSRFToken:     csrf,
+			CreatedAt:     createdAt,
+			LastUsedAt:    createdAt,
+			ExpiresAt:     createdAt.Add(time.Hour),
+			IdleExpiresAt: createdAt.Add(30 * time.Minute),
 		}
-	}
-	matches := func(got, want security.Session) bool {
-		return got.Principal.ID() == want.Principal.ID() &&
-			got.Principal.Method() == want.Principal.Method() &&
-			slices.Equal(got.Principal.Permissions(), want.Principal.Permissions()) &&
-			got.CSRFToken.Equal(want.CSRFToken) &&
-			got.CreatedAt.Equal(want.CreatedAt) &&
-			got.LastUsedAt.Equal(want.LastUsedAt) &&
-			got.ExpiresAt.Equal(want.ExpiresAt)
 	}
 
 	alpha := key("alpha")
-	first := session(alice, now, now.Add(time.Hour))
+	first := session(alice, now)
 	if err = store.Create(ctx, alpha, first); err != nil {
 		t.Errorf("conformance: SessionStore: Create: %v", err)
 		return
@@ -84,7 +77,7 @@ func SessionStore(t testing.TB, store security.SessionStore) {
 		t.Errorf("conformance: SessionStore: Get after Create = %+v, want %+v", got, first)
 	}
 
-	if err = store.Create(ctx, alpha, session(bob, now, now.Add(time.Hour))); !errors.Is(err, security.ErrSessionExists) {
+	if err = store.Create(ctx, alpha, session(bob, now)); !errors.Is(err, security.ErrSessionExists) {
 		t.Errorf("conformance: SessionStore: duplicate Create error = %v, want ErrSessionExists", err)
 	}
 	got, found, err = store.Get(ctx, alpha)
@@ -97,7 +90,10 @@ func SessionStore(t testing.TB, store security.SessionStore) {
 		t.Errorf("conformance: SessionStore: duplicate Create replaced the record: %+v", got)
 	}
 
-	updated := session(alice, now.Add(time.Minute), now.Add(2*time.Hour))
+	updated := first
+	updated.LastUsedAt = now.Add(time.Minute)
+	updated.ExpiresAt = now.Add(2 * time.Hour)
+	updated.IdleExpiresAt = updated.LastUsedAt.Add(30 * time.Minute)
 	ok, err := store.Update(ctx, alpha, updated)
 	switch {
 	case err != nil:
@@ -167,18 +163,18 @@ func SessionStore(t testing.TB, store security.SessionStore) {
 	aliceOne := key("alice-one")
 	aliceTwo := key("alice-two")
 	bobOne := key("bob-one")
-	aliceSession := session(alice, now, now.Add(time.Hour))
-	bobSession := session(bob, now, now.Add(time.Hour))
+	aliceSession := session(alice, now)
+	bobSession := session(bob, now)
 	if err = store.Create(ctx, aliceOne, aliceSession); err != nil {
-		t.Errorf("conformance: SessionStore: Create for DeleteByPrincipal: %v", err)
+		t.Errorf("conformance: SessionStore: Create for DeleteByPrincipal (fixture needs at least three live slots): %v", err)
 		return
 	}
 	if err = store.Create(ctx, aliceTwo, aliceSession); err != nil {
-		t.Errorf("conformance: SessionStore: Create for DeleteByPrincipal: %v", err)
+		t.Errorf("conformance: SessionStore: Create for DeleteByPrincipal (fixture needs at least three live slots): %v", err)
 		return
 	}
 	if err = store.Create(ctx, bobOne, bobSession); err != nil {
-		t.Errorf("conformance: SessionStore: Create for DeleteByPrincipal: %v", err)
+		t.Errorf("conformance: SessionStore: Create for DeleteByPrincipal (fixture needs at least three live slots): %v", err)
 		return
 	}
 	if err = store.DeleteByPrincipal(ctx, "alice"); err != nil {
@@ -210,24 +206,117 @@ func SessionStore(t testing.TB, store security.SessionStore) {
 		t.Errorf("conformance: SessionStore: DeleteByPrincipal missing principal: %v", err)
 	}
 
-	// Where the store can be filled, prove that a full store removes expired
-	// records instead of staying full of them.
+	checkSessionReplace(t, ctx, store, bobOne, key("replacement"), bobSession)
+	checkConcurrentDelete(t, ctx, store, key("concurrent"), first, updated)
+
+	// Use independent clocks for the two probes. With no known idle deadline,
+	// only the absolute deadline can free the live records from the first probe.
+	absolute := session(alice, now.Add(time.Hour))
+	absolute.IdleExpiresAt = time.Time{}
+	checkSessionExpiry(t, ctx, store, key, "absolute", absolute, session(alice, absolute.ExpiresAt))
+	idle := session(alice, absolute.ExpiresAt)
+	checkSessionExpiry(t, ctx, store, key, "idle", idle, session(alice, idle.IdleExpiresAt))
+}
+
+func matches(got, want security.Session) bool {
+	return got.Principal.ID() == want.Principal.ID() &&
+		got.Principal.Method() == want.Principal.Method() &&
+		slices.Equal(got.Principal.Permissions(), want.Principal.Permissions()) &&
+		got.CSRFToken.Equal(want.CSRFToken) &&
+		got.CreatedAt.Equal(want.CreatedAt) &&
+		got.LastUsedAt.Equal(want.LastUsedAt) &&
+		got.ExpiresAt.Equal(want.ExpiresAt) &&
+		got.IdleExpiresAt.Equal(want.IdleExpiresAt)
+}
+
+func checkSessionReplace(t testing.TB, ctx context.Context, store security.SessionStore, old, next security.SessionKey, original security.Session) {
+	t.Helper()
+	replacement := original
+	replacement.LastUsedAt = original.LastUsedAt.Add(time.Minute)
+	replacement.IdleExpiresAt = original.IdleExpiresAt.Add(time.Minute)
+	if ok, err := store.Replace(ctx, next, old, replacement); err != nil || ok {
+		t.Errorf("conformance: SessionStore: Replace missing old key = %t, %v; want false, nil", ok, err)
+	}
+	if err := store.Create(ctx, next, original); err != nil {
+		t.Errorf("conformance: SessionStore: Create for Replace collision: %v", err)
+		return
+	}
+	if ok, err := store.Replace(ctx, old, next, replacement); ok || !errors.Is(err, security.ErrSessionExists) {
+		t.Errorf("conformance: SessionStore: Replace occupied destination = %t, %v; want false, ErrSessionExists", ok, err)
+	}
+	for _, k := range []security.SessionKey{old, next} {
+		if got, found, err := store.Get(ctx, k); err != nil || !found || !matches(got, original) {
+			t.Errorf("conformance: SessionStore: failed Replace changed a record (found %t, error %v)", found, err)
+		}
+	}
+	if err := store.Delete(ctx, next); err != nil {
+		t.Errorf("conformance: SessionStore: clear Replace destination: %v", err)
+		return
+	}
+	if ok, err := store.Replace(ctx, old, next, replacement); err != nil || !ok {
+		t.Errorf("conformance: SessionStore: Replace existing key = %t, %v; want true, nil", ok, err)
+	}
+	if _, found, err := store.Get(ctx, old); err != nil || found {
+		t.Errorf("conformance: SessionStore: old key after Replace (found %t, error %v)", found, err)
+	}
+	if got, found, err := store.Get(ctx, next); err != nil || !found || !matches(got, replacement) {
+		t.Errorf("conformance: SessionStore: replacement record differs (found %t, error %v)", found, err)
+	}
+	if ok, err := store.Replace(ctx, old, next, original); err != nil || ok {
+		t.Errorf("conformance: SessionStore: second Replace = %t, %v; want false, nil", ok, err)
+	}
+	if err := store.Delete(ctx, next); err != nil {
+		t.Errorf("conformance: SessionStore: Delete replacement: %v", err)
+	}
+}
+
+func checkConcurrentDelete(t testing.TB, ctx context.Context, store security.SessionStore, key security.SessionKey, first, updated security.Session) {
+	t.Helper()
+	if err := store.Create(ctx, key, first); err != nil {
+		t.Errorf("conformance: SessionStore: Create for concurrent Delete and Update: %v", err)
+		return
+	}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var deleteErr, updateErr error
+	wg.Go(func() {
+		<-start
+		deleteErr = store.Delete(ctx, key)
+	})
+	wg.Go(func() {
+		<-start
+		_, updateErr = store.Update(ctx, key, updated)
+	})
+	close(start)
+	wg.Wait()
+	if err := errors.Join(deleteErr, updateErr); err != nil {
+		t.Errorf("conformance: SessionStore: concurrent Delete and Update: %v", err)
+	}
+	if _, found, err := store.Get(ctx, key); err != nil || found {
+		t.Errorf("conformance: SessionStore: record after concurrent Delete and Update (found %t, error %v)", found, err)
+	}
+}
+
+func checkSessionExpiry(t testing.TB, ctx context.Context, store security.SessionStore, key func(string) security.SessionKey, label string, live, fresh security.Session) {
+	t.Helper()
+	defer func() {
+		if err := store.DeleteByPrincipal(ctx, live.Principal.ID()); err != nil {
+			t.Errorf("conformance: SessionStore: clear %s expiry probes: %v", label, err)
+		}
+	}()
 	const expiredProbeLimit = 2048
-	expiredAt := now.Add(-2 * time.Hour)
-	expiredExpiry := now.Add(-time.Hour)
 	for i := range expiredProbeLimit {
-		expiredKey := key(fmt.Sprintf("expired-%d", i))
-		createErr := store.Create(ctx, expiredKey, session(alice, expiredAt, expiredExpiry))
+		probe := key(fmt.Sprintf("%s-expiry-%d", label, i))
+		createErr := store.Create(ctx, probe, live)
 		if createErr == nil {
 			continue
 		}
 		if !errors.Is(createErr, security.ErrSessionStoreFull) {
-			t.Errorf("conformance: SessionStore: Create expired probe: %v", createErr)
+			t.Errorf("conformance: SessionStore: Create %s expiry probe: %v", label, createErr)
 			return
 		}
-		freshNow := now.Add(24 * time.Hour)
-		if createErr = store.Create(ctx, key("after-expired"), session(alice, freshNow, freshNow.Add(time.Hour))); createErr != nil {
-			t.Errorf("conformance: SessionStore: Create did not remove expired sessions when full: %v", createErr)
+		if createErr = store.Create(ctx, key("after-"+label+"-expiry"), fresh); createErr != nil {
+			t.Errorf("conformance: SessionStore: Create did not remove sessions past %s expiry when full: %v", label, createErr)
 		}
 		return
 	}
@@ -235,8 +324,8 @@ func SessionStore(t testing.TB, store security.SessionStore) {
 
 // RateLimitStore checks the RateLimitStore contract: the fixed window, limit
 // enforcement, reopening at the window boundary, separate keys, invalid-limit
-// refusal, and concurrent requests against one key. The caller supplies a
-// fresh store.
+// refusal, and concurrent requests against one key. Supply a fresh store
+// with room for at least three live keys.
 func RateLimitStore(t testing.TB, store security.RateLimitStore) {
 	t.Helper()
 	if store == nil {
@@ -328,6 +417,10 @@ func RateLimitStore(t testing.TB, store security.RateLimitStore) {
 	allowed := 0
 	remainingCounts := make(map[int]int, concurrentAllowed)
 	for out := range outcomes {
+		if errors.Is(out.err, security.ErrRateLimitStoreFull) {
+			t.Errorf("conformance: RateLimitStore: concurrent Allow (fixture needs at least three live slots): %v", out.err)
+			return
+		}
 		if out.err != nil {
 			t.Errorf("conformance: RateLimitStore: concurrent Allow: %v", out.err)
 			continue

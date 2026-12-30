@@ -307,8 +307,8 @@ func TestRSAPublicKeyCannotBeHMACSecret(t *testing.T) {
 		t.Fatal(err)
 	}
 	token := sign(t, jwtlib.SigningMethodHS256, testSecret, baseClaims(now), testKid)
-	if _, err := v.Verify(context.Background(), token); !errors.Is(err, securityjwt.ErrInvalidToken) {
-		t.Fatalf("Verify with RSA material as HMAC key error = %v, want ErrInvalidToken", err)
+	if _, err := v.Verify(context.Background(), token); !errors.Is(err, securityjwt.ErrInvalidKey) {
+		t.Fatalf("Verify with RSA material as HMAC key error = %v, want ErrInvalidKey", err)
 	}
 }
 
@@ -473,7 +473,40 @@ func TestKeySetErrorsAndBackendFailure(t *testing.T) {
 			}
 		})
 	}
+}
 
+func TestVerifierRequiresMatchingKeyAlgorithm(t *testing.T) {
+	material := make([]byte, 64)
+	now := fixedNow()
+	token := sign(t, jwtlib.SigningMethodHS256, material, baseClaims(now), testKid)
+	v := newHSVerifier(t, func(cfg *securityjwt.Config) {
+		cfg.Algorithms = []securityjwt.Algorithm{securityjwt.HS256, securityjwt.HS512}
+		cfg.Keys = keySetFunc(func(context.Context, string) (securityjwt.Key, error) {
+			return securityjwt.Key{Algorithm: securityjwt.HS512, Material: material}, nil
+		})
+	})
+	if _, err := v.Verify(t.Context(), token); !errors.Is(err, securityjwt.ErrUnsupportedAlgorithm) || !errors.Is(err, securityjwt.ErrInvalidToken) {
+		t.Fatalf("mismatched algorithm = %v, want unsupported algorithm and invalid token", err)
+	}
+}
+
+func TestAuthenticateReportsInvalidConfiguredKey(t *testing.T) {
+	token := sign(t, jwtlib.SigningMethodHS256, testSecret, baseClaims(fixedNow()), testKid)
+	for _, material := range []any{[]byte{}, "wrong key type"} {
+		v := newHSVerifier(t, func(cfg *securityjwt.Config) {
+			cfg.Keys = keySetFunc(func(context.Context, string) (securityjwt.Key, error) {
+				return securityjwt.Key{Algorithm: securityjwt.HS256, Material: material}, nil
+			})
+		})
+		req := withHeader(httptest.NewRequest(http.MethodGet, "/", nil), "Authorization", "Bearer "+token)
+		result, err := v.Authenticate(t.Context(), req)
+		if !errors.Is(err, securityjwt.ErrInvalidKey) || errors.Is(err, securityjwt.ErrInvalidToken) || result.Outcome == security.AuthAuthenticated {
+			t.Fatalf("invalid server key (%T): outcome = %v, error = %v", material, result.Outcome, err)
+		}
+	}
+}
+
+func TestKeyLookupAndBackendFailure(t *testing.T) {
 	set, err := securityjwt.NewFixedKeySet(map[string]securityjwt.Key{
 		testKid: {Algorithm: securityjwt.HS256, Material: testSecret},
 	})

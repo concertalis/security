@@ -11,7 +11,7 @@ public contract is in [ADR 0001](adr/0001-public-contract.md).
 | `github.com/concertalis/security` | `security`, `testprincipals`, `conformance`, `descriptor` | none |
 | `github.com/concertalis/security/password` | `password` | `golang.org/x/crypto` v0.62.0 |
 | `github.com/concertalis/security/jwt` | `jwt` | root module, `github.com/golang-jwt/jwt/v5` v5.4.0 |
-| `github.com/concertalis/security/httpguard` | `httpguard` | root module, `http` v0.3.0 |
+| `github.com/concertalis/security/httpguard` | `httpguard` | root module, `http` v0.5.0 |
 
 The root module imports only the standard library. The three
 optional modules are separate Go modules with their own `go.mod` and `go.sum`.
@@ -63,18 +63,14 @@ session authenticator in `httpguard` does not implement it.
 guard's session cookie is another. `httpguard` asks configured authenticators
 in order and runs its cookie-session authenticator after them.
 
+!!! warning "Custom authenticators and CSRF"
+    If a browser sends your credential automatically, as it does with HTTP Basic authentication or an application cookie, enforce CSRF protection for state-changing requests yourself. The guard's session-bound token check covers its own cookie sessions. Cross-origin protection alone does not provide the session-bound check for a custom authenticator.
+
 ## Sessions
 
-A raw session ID is 32 bytes from `crypto/rand`, encoded as 43 unpadded
-base64url characters. `security.SessionID` is an opaque value type: `Encode`
-is the only way to obtain the cookie text, and `String`, `GoString`, `Format`,
-`MarshalJSON` and `MarshalText` all redact it. The same applies to
-`security.CSRFToken`. The session store receives only a `security.SessionKey`,
-the SHA-256 of the raw ID, so a stolen store holds no usable session ID.
+A raw session ID is 32 bytes from `crypto/rand`, encoded as 43 unpadded base64url characters. `SessionID` and `CSRFToken` are opaque and non-comparable: use `Equal` rather than `==` or `!=`. String formatting and text/JSON marshaling hide the credential bytes, including when a credential is formatted through an unexported field. To obtain the wire text, call `Encode` explicitly. The store receives only the SHA-256 digest of the ID as a `SessionKey`; its hex form is a store diagnostic, not a credential.
 
-A `security.Session` record contains the `Principal`, the session `CSRFToken`,
-`CreatedAt`, `LastUsedAt` and the absolute `ExpiresAt`. Idle expiry is
-`LastUsedAt` plus the configured idle timeout.
+A `security.Session` record contains the `Principal`, the session `CSRFToken`, `CreatedAt`, `LastUsedAt`, the absolute `ExpiresAt` and `IdleExpiresAt`. The idle deadline is `LastUsedAt` plus the configured idle timeout. Zero means the deadline is unknown, for example on a record written before the field was added.
 
 ```go
 store, err := security.NewMemorySessionStore(1024)
@@ -86,43 +82,21 @@ sessions, err := security.NewSessions(security.SessionConfig{
 id, session, err := sessions.Create(ctx, alice)
 ```
 
-`NewSessions` requires a non-nil store. Zero timeouts take the defaults of 30
-minutes idle and 12 hours absolute; negative or inconsistent timeouts are
-`ErrInvalidConfig`. `Create` refuses an anonymous principal with
-`ErrAnonymousPrincipal`. `Rotate` issues a new ID and CSRF token, stores the new
-record, then deletes the old key; changing privileges calls `Rotate` with the
-same old ID and the updated principal. If deleting the old record fails, the
-new record is deleted and the error is returned.
+`NewSessions` requires a non-nil store. Zero timeouts default to 30 minutes idle and 12 hours absolute. Negative or inconsistent timeouts return `ErrInvalidConfig`. `Create` refuses an anonymous principal with `ErrAnonymousPrincipal`. `Rotate` is for a fresh sign-in: it creates a record and deletes the old one, even if the old ID is already absent. If the delete fails, it attempts to remove the new record with a separate one-second deadline and returns the delete error along with any cleanup error.
 
-`Authenticate` hashes the ID, loads the record, deletes it and returns
-`ErrSessionExpired` when either limit has passed, and otherwise updates
-`LastUsedAt`. A missing key is `ErrSessionNotFound`. When a revoke wins the race
-against that save, `Update` reports that the record no longer exists and
-`Authenticate` returns `ErrSessionRevoked`. `Revoke` and `RevokeAll` delete one
-session or every session of a principal; revoking an absent session is not an
-error.
+`Authenticate` deletes an expired record and returns `ErrSessionExpired`. Otherwise it updates `LastUsedAt` and `IdleExpiresAt`. For a legacy record with no idle deadline, it calculates one from `LastUsedAt` and the configured timeout. A missing key returns `ErrSessionNotFound`; a concurrent revoke that wins before the save returns `ErrSessionRevoked`. `Revoke` and `RevokeAll` delete one session or every session of a principal. Revoking an absent session is safe.
 
-A session keeps the permissions copied into its `Principal` at sign-in; it does
-not re-read them from the application's user store. When privileges change,
-renew an existing session with `Rotate(ctx, oldID, newPrincipal)`, which issues
-a new session ID and CSRF token and invalidates the old one, or end sessions
-with `Revoke` or `RevokeAll`. Signing in again also rotates the session.
+A session keeps the permissions copied into its `Principal` at sign-in. When privileges change, call `guard.Renew(ctx, updatedPrincipal)` in an HTTP handler or `Sessions.Renew(ctx, oldID, updatedPrincipal)` if you manage the ID yourself. Renewal replaces the old ID and CSRF token atomically and requires a live session for the same principal ID. If the old session has been revoked, it returns `ErrSessionRevoked` and issues nothing. After an explicit password change and `RevokeAll`, use `guard.SignIn` for a fresh sign-in.
 
 A `SessionStore` implementation follows this contract:
 
 - `Create` refuses a duplicate key with `ErrSessionExists`.
 - `Get` reports `found=false` for a missing key.
-- `Update` replaces an existing record only and never creates one, so a
-  concurrent revoke cannot be undone by a request saving its session.
+- `Update` replaces an existing record only. A concurrent revoke cannot be undone by a request saving its session.
+- `Replace(ctx, oldKey, newKey, session)` changes the key and record in one atomic operation, including with respect to revocation. A missing old key returns `false, nil`. If the old key exists but the destination is taken, return `ErrSessionExists` and leave both records unchanged.
 - `Delete` and `DeleteByPrincipal` are idempotent.
-- `Create` and `Update` save the full `Session` record and `Get` rebuilds it,
-  preserving `Principal`, `CSRFToken`, `CreatedAt`, `LastUsedAt` and
-  `ExpiresAt`. Do not persist `Session` as JSON: `CSRFToken` marshals as
-  `[REDACTED]` and the principal's unexported fields drop out, without an
-  error.
-- A store must clean up expired sessions. When it is full, `Create` removes
-  records whose `ExpiresAt` has passed relative to the new session's
-  `CreatedAt`, so an expired backlog cannot keep it full.
+- `Create`, `Update` and `Replace` save the full `Session` record, including `IdleExpiresAt`, and `Get` rebuilds it. Do not persist `Session` as JSON: `CSRFToken` marshals as `[REDACTED]` and the principal's unexported fields are dropped.
+- When full, `Create` uses the incoming record's `CreatedAt` as the clock and removes records at or past `ExpiresAt` or a nonzero `IdleExpiresAt`.
 
 `MemorySessionStore` is mutex-protected, copies values in and out, refuses a
 new record above its `maxSessions` limit with `ErrSessionStoreFull`, serves one
@@ -169,6 +143,8 @@ credentials; a malformed stored hash is also a server error. On success,
 `Principal` from its own data. Use it with `Sessions.Create` or `Rotate` so
 sign-in always issues a fresh session ID.
 
+After a cost change, the dummy check uses the current settings while existing hashes keep their own settings until rehashed. The two paths may take different amounts of time during the transition.
+
 ## Bearer tokens
 
 `github.com/concertalis/security/jwt` verifies tokens and never issues them.
@@ -200,6 +176,7 @@ uses a public-key value as an HMAC secret. HMAC secrets must be at least the
 hash length (32 bytes for HS256, 48 for HS384, 64 for HS512) and RSA keys at
 least 2048 bits; both `FixedKeySet` and custom key sets returning a key are
 checked. A token carrying any `crit` header is refused.
+If a custom key set returns invalid key material, the verifier reports a server error instead of classifying the token as bad credentials.
 
 `MaxTokenLength` defaults to 4096 bytes and is checked before parsing.
 `ClockSkew` defaults to zero and may not exceed two minutes. Expiry (`exp`) is
@@ -292,11 +269,7 @@ names the cookie `session`, keeps `HttpOnly`, `SameSite=Lax` and `Path=/`,
 drops `Secure` and still sets no `Domain`. Signing out expires the cookie with
 an empty value and `MaxAge=-1`.
 
-Reading a form token must not consume the body. The guard reads at most
-`MaxFormBytes` (default 1 MiB) of the encoded or multipart body into memory,
-restores the body and `ContentLength`, and extracts only the configured field.
-A larger body returns 413 with code `REQUEST_ENTITY_TOO_LARGE` before any
-handler runs.
+Reading a form token must not consume the body. The guard checks the encoded or multipart body against `MaxFormBytes` (default 1 MiB), restores the body and `ContentLength`, and extracts only the configured field. A larger body returns 413 with code `REQUEST_ENTITY_TOO_LARGE` before any handler runs.
 
 ## Rate limits
 
@@ -330,7 +303,7 @@ an IPv4-mapped IPv6 address is treated as IPv4. A 429 response carries
 
 ## The HTTP guard
 
-`github.com/concertalis/security/httpguard` is middleware for `http` v0.3.0:
+`github.com/concertalis/security/httpguard` is middleware for `http` v0.5.0:
 
 ```go
 guard, err := httpguard.New(httpguard.Config{
@@ -350,7 +323,7 @@ err = guard.Seal(router)
 `New` requires a non-nil decider, validates every rate limit and requires a
 rate store when limits are configured, validates trusted origins and refuses a
 nil authenticator. `Sessions` may be nil, in which case there is no cookie
-session authenticator and `SignIn` and `SignOut` return
+session authenticator and `SignIn`, `Renew` and `SignOut` return
 `ErrSessionsNotConfigured`; otherwise the cookie authenticator runs after every
 configured authenticator. `MaxFormBytes` defaults to 1 MiB and negative is
 `ErrInvalidConfig`. `Now` defaults to `time.Now`. `OnError` is an optional
@@ -416,24 +389,15 @@ name, value := guard.CSRFFormField(ctx)
 
 The guard middleware puts the request and the response writer in the request's
 context under a private key; applications get no access to it. Without that
-middleware, or with a context from another `Guard`, `SignIn`, `SignOut` and
+middleware, or with a context from another `Guard`, `SignIn`, `Renew`, `SignOut` and
 `IdentifyVisitor` return `httpguard.ErrNoRequestContext` and `CSRFFormField`
 returns the configured field name with an empty value. Use these helpers during
 the request only: not after the handler has returned and not from another
 goroutine.
 
-`SignIn` reads any old cookie, calls `Sessions.Rotate` when the old ID parses
-(or `Create` otherwise), sets the session cookie on the response and returns
-the new `Session`, always replacing the ID. After `SignIn`,
-`CSRFFormField(ctx)` with the same context returns the new session's token,
-never the old one; use the returned `Session` for the principal and expiry.
-`SignOut` revokes the cookie's session and expires the cookie.
-`CSRFFormField(ctx)` returns the configured field name and the current session's
-token value (or an empty value without a session), so `forms` can render the
-field. `SignIn` and `SignOut` set the cookie before `httpx` writes the typed
-handler's result, so `Set-Cookie` is kept for a normal value, an `httpx.Response`
-and an `httpx.Problem`. When the response has already started, a cookie can no
-longer be set.
+`SignIn` creates a fresh session even if the old one no longer exists. `Renew` only replaces a live session for the same principal. Both set the guard cookie and return the new `Session`. Subsequent helper calls use that session rather than the incoming cookie. `SignOut` revokes the current session and expires the cookie; a later helper call does not fall back to the signed-out cookie. These helpers replace the guard's `Set-Cookie` line without changing application cookies. Call them before the response starts.
+
+`CSRFFormField(ctx)` returns the configured field name and the current session's token value. After `SignIn` or `Renew`, it returns the new token. After `SignOut` it returns an empty value.
 
 A public route handler that wants to show who is visiting can call
 `visitor, err := guard.IdentifyVisitor(ctx)`. It returns a context holding the
@@ -484,17 +448,11 @@ implementations. The public `github.com/concertalis/security/conformance`
 package checks them:
 
 ```go
-conformance.SessionStore(t, store)    // fresh store per call
-conformance.RateLimitStore(t, store)  // fresh store per call
+conformance.SessionStore(t, store)    // fresh store with at least three session slots
+conformance.RateLimitStore(t, store)  // fresh store with at least three key slots
 ```
 
-`SessionStore` checks create and get, duplicate create, update of existing and
-missing records, update never creating, delete and idempotent delete,
-`DeleteByPrincipal` isolation, that a delete before or during a save leaves
-the session absent, and, where the store can be filled within a bounded probe,
-that a full store removes expired sessions. `RateLimitStore` checks the fixed window, limit
-enforcement, reopening at the window boundary, separate keys, invalid-limit
-refusal and concurrent requests against one key.
+`SessionStore` checks create, get, update, replace and deletion, including principal isolation and the final record state after concurrent calls to `Delete` and `Update`. For stores that fill within the probe limit, it also checks cleanup at both expiry deadlines. `RateLimitStore` checks the fixed window, limit enforcement, reopening at the boundary, separate keys, invalid-limit refusal and concurrent requests against one key.
 
 `github.com/concertalis/security/testprincipals` provides `New` and `WithMethod`
 for tests. They panic on invalid input and are intended for test code only.
@@ -541,9 +499,7 @@ golden shape is pinned in `descriptor/testdata/permissions.golden.json`.
   route's declared permissions cannot protect an object the handler never
   checks. Route visibility, templates and links are not authorization
   boundaries.
-- Unknown and wrong passwords run the same dummy or real hash check, but the
-  application's `Lookup` timing and a malformed stored hash remain visible to
-  caller code. Argon2id cannot be cancelled once it starts.
+- Unknown users and wrong passwords each run one Argon2id check. Lookup timing, malformed hashes and older hash costs can still distinguish the paths. Argon2id cannot be cancelled once it starts.
 - The library redacts its own types and messages and writes no logs, but an
   application or audit hook can still log what it chooses. `VoterError`
   unwraps to the voter's error, so a voter must not put secrets in its error
