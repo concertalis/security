@@ -3,7 +3,7 @@
 Authentication and authorization for Concertalis applications: who is asking,
 and may they do this?
 
-> **Status: v0.1.0.** The root module, its `testprincipals`, `conformance` and
+> **Status: v0.2.0.** The root module, its `testprincipals`, `conformance` and
 > `descriptor` packages, and the optional `password`, `jwt` and `httpguard`
 > modules work today. The public contract is recorded in
 > [ADR 0001](docs/adr/0001-public-contract.md). Until
@@ -15,15 +15,15 @@ and may they do this?
 The root module has no dependencies:
 
 ```text
-go get github.com/concertalis/security@v0.1.0
+go get github.com/concertalis/security@v0.2.0
 ```
 
 The optional modules are installed on their own:
 
 ```text
-go get github.com/concertalis/security/password@v0.1.0
-go get github.com/concertalis/security/jwt@v0.1.0
-go get github.com/concertalis/security/httpguard@v0.1.0
+go get github.com/concertalis/security/password@v0.2.0
+go get github.com/concertalis/security/jwt@v0.2.0
+go get github.com/concertalis/security/httpguard@v0.2.0
 ```
 
 Go 1.27 or later is required. An application that uses only voters or sessions
@@ -42,7 +42,7 @@ The root module imports only the standard library; the
 `testprincipals`, `conformance` and `descriptor` packages live in the root
 module. The `password` module requires `golang.org/x/crypto` v0.62.0, `jwt`
 requires the root module and `github.com/golang-jwt/jwt/v5` v5.4.0, and
-`httpguard` requires the root module and `http` v0.3.0. `jwt` and `httpguard`
+`httpguard` requires the root module and `http` v0.5.0. `jwt` and `httpguard`
 have a `replace` for local builds; `password` does not import the root module
 and has none. A `replace` has no effect for people who install it.
 
@@ -83,7 +83,7 @@ and has none. A `replace` has no effect for people who install it.
   checked in constant time. Rate limits are fixed windows in a bounded memory
   store that serves one process and refuses new keys when full.
 - **HTTP guard.** `github.com/concertalis/security/httpguard` is middleware for
-  `http` v0.3.0. After `Seal` it builds its own `*http.ServeMux` snapshot from
+  `http` v0.5.0. After `Seal` it builds its own `*http.ServeMux` snapshot from
   the router descriptors, refuses unsealed requests, keeps routes added after
   sealing closed, applies cross-origin protection, authentication, rate limits,
   CSRF tokens and permission decisions, and answers with `httpx.Problem` and
@@ -166,7 +166,7 @@ no database, network or running service.
 |---|---|
 | Layer | web |
 | Umbrella milestone | M4 |
-| Ecosystem dependencies | `contracts` (allowed; not used in v0.1.0) |
+| Ecosystem dependencies | `contracts` (allowed; not used in v0.2.0) |
 | Optional modules | `password` (`x/crypto`), `jwt` (`golang-jwt/jwt/v5`), `httpguard` (`http`) |
 | Used by | `forms` |
 

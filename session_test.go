@@ -303,7 +303,7 @@ func TestMemorySessionStoreCreateClearsExpiredWhenFull(t *testing.T) {
 	if _, _, err := sessions.Create(ctx, mustPrincipal(t, "user-2")); !errors.Is(err, security.ErrSessionStoreFull) {
 		t.Fatalf("full store Create error = %v, want ErrSessionStoreFull", err)
 	}
-	now = now.Add(30 * 24 * time.Hour)
+	now = now.Add(security.DefaultIdleTimeout)
 	id, created, err := sessions.Create(ctx, mustPrincipal(t, "user-2"))
 	if err != nil {
 		t.Fatalf("Create after expired sessions = %v", err)
@@ -362,6 +362,7 @@ type failingDeleteStore struct {
 	*security.MemorySessionStore
 	failDelete bool
 	failKey    security.SessionKey
+	cancel     context.CancelFunc
 	created    []security.SessionKey
 	mu         sync.Mutex
 }
@@ -378,6 +379,10 @@ func (s *failingDeleteStore) Create(ctx context.Context, key security.SessionKey
 
 func (s *failingDeleteStore) Delete(ctx context.Context, key security.SessionKey) error {
 	if s.failDelete && key == s.failKey {
+		if s.cancel != nil {
+			s.cancel()
+			return ctx.Err()
+		}
 		return errors.New("delete failed")
 	}
 	return s.MemorySessionStore.Delete(ctx, key)
@@ -390,15 +395,17 @@ func TestSessionsRotateDeleteFailureRemovesNewSession(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ctx := context.Background()
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
 	oldID, _, err := sessions.Create(ctx, mustPrincipal(t, "user-1"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	store.failDelete = true
 	store.failKey = sessionKeyOf(t, oldID)
-	if _, _, err := sessions.Rotate(ctx, oldID, mustPrincipal(t, "user-2")); err == nil {
-		t.Fatal("Rotate with failing Delete returned nil error")
+	store.cancel = cancel
+	if _, _, err := sessions.Rotate(ctx, oldID, mustPrincipal(t, "user-2")); !errors.Is(err, context.Canceled) {
+		t.Fatalf("Rotate with cancelled Delete = %v, want context.Canceled", err)
 	}
 	store.mu.Lock()
 	created := append([]security.SessionKey(nil), store.created...)
@@ -406,11 +413,11 @@ func TestSessionsRotateDeleteFailureRemovesNewSession(t *testing.T) {
 	if len(created) != 2 {
 		t.Fatalf("created keys = %d, want 2", len(created))
 	}
-	if _, found, _ := inner.Get(ctx, created[1]); found {
-		t.Fatal("failed Rotate left the new session behind")
+	if _, found, err := inner.Get(t.Context(), created[1]); err != nil || found {
+		t.Fatalf("new record after failed Rotate: found = %t, error = %v", found, err)
 	}
-	if _, found, _ := inner.Get(ctx, created[0]); !found {
-		t.Fatal("failed Rotate removed the old session despite delete failure")
+	if _, found, err := inner.Get(t.Context(), created[0]); err != nil || !found {
+		t.Fatalf("old record after failed Rotate: found = %t, error = %v", found, err)
 	}
 }
 
@@ -465,7 +472,7 @@ func TestSessionsIdleAndAbsoluteTimeouts(t *testing.T) {
 	}
 	now = now.Add(9 * time.Minute)
 	loaded, err := sessions.Authenticate(ctx, idleID)
-	if err != nil || !loaded.LastUsedAt.Equal(now) {
+	if err != nil || !loaded.LastUsedAt.Equal(now) || !loaded.IdleExpiresAt.Equal(now.Add(10*time.Minute)) {
 		t.Fatalf("Authenticate before idle expiry = %+v, %v", loaded, err)
 	}
 	now = now.Add(9 * time.Minute)
@@ -567,21 +574,26 @@ func TestSessionsRevokeWinsOverSave(t *testing.T) {
 			t.Fatal(err)
 		}
 		var wg sync.WaitGroup
-		wg.Add(2)
-		go func() {
-			defer wg.Done()
-			_, _ = concurrent.Authenticate(ctx, id)
-		}()
-		go func() {
-			defer wg.Done()
-			_ = concurrent.Revoke(ctx, id)
-		}()
+		var revokeErr, authErr error
+		start := make(chan struct{})
+		wg.Go(func() {
+			<-start
+			_, authErr = concurrent.Authenticate(ctx, id)
+		})
+		wg.Go(func() {
+			<-start
+			revokeErr = concurrent.Revoke(ctx, id)
+		})
+		close(start)
 		wg.Wait()
-		if err := concurrent.Revoke(ctx, id); err != nil {
-			t.Fatal(err)
+		if revokeErr != nil {
+			t.Fatal(revokeErr)
 		}
-		if _, err := concurrent.Authenticate(ctx, id); !errors.Is(err, security.ErrSessionNotFound) {
-			t.Fatalf("session survived revoke: %v", err)
+		if authErr != nil && !errors.Is(authErr, security.ErrSessionRevoked) && !errors.Is(authErr, security.ErrSessionNotFound) {
+			t.Fatal(authErr)
+		}
+		if _, found, err := inner.Get(ctx, sessionKeyOf(t, id)); err != nil || found {
+			t.Fatalf("record after concurrent revoke: found = %t, error = %v", found, err)
 		}
 	}
 }
@@ -617,6 +629,12 @@ func (s *recordingStore) Get(ctx context.Context, key security.SessionKey) (secu
 func (s *recordingStore) Update(ctx context.Context, key security.SessionKey, session security.Session) (bool, error) {
 	s.record(key)
 	return s.inner.Update(ctx, key, session)
+}
+
+func (s *recordingStore) Replace(ctx context.Context, oldKey, newKey security.SessionKey, session security.Session) (bool, error) {
+	s.record(oldKey)
+	s.record(newKey)
+	return s.inner.Replace(ctx, oldKey, newKey, session)
 }
 
 func (s *recordingStore) Delete(ctx context.Context, key security.SessionKey) error {

@@ -6,6 +6,21 @@ to [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-30
+
+### Changed
+
+- **Upgrade:** `httpguard` requires `github.com/concertalis/http` v0.5.0 or later. Upgrade both together, because `httpguard` v0.1.0 does not build with that version. Read its upgrade notes about request bodies and responses.
+- Use `Sessions.Renew` or `Guard.Renew` to refresh a live session after a permission change. Sign-in still creates a fresh session after revocation.
+- **Custom `SessionStore` upgrade:** implement atomic `Replace(ctx, oldKey, newKey, session)` and persist `Session.IdleExpiresAt`. Clean up at either expiry deadline and use a fresh store with at least three live slots for conformance checks.
+- `SessionID` and `CSRFToken` no longer support `==`, `!=` or use as map keys. Compare them with `Equal`.
+
+### Fixed
+
+- Session operations within one request share the latest session and leave only one guard cookie. Credential bytes stay hidden in nested log values.
+- Idle sessions release capacity when the memory store fills. Failed rotation attempts cleanup even if the request was cancelled.
+- The guard rejects a missing stored CSRF token and accepts `math.MaxInt64` as a form size limit. JWT verification reports invalid configured keys as server errors.
+
 ## [0.1.0] - 2026-12-24
 
 ### Added

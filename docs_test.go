@@ -22,7 +22,7 @@ func TestDocumentationDescribesTrialRelease(t *testing.T) {
 
 	readme := readDoc(t, "README.md")
 	for _, want := range []string{
-		"Status: v0.1.0",
+		"Status: v0.2.0",
 		"## Install",
 		"## Modules",
 		"## What works today",

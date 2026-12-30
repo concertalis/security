@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-`v0.1.x` is supported.
+`v0.2.x` is supported.
 
 ## Reporting a vulnerability
 

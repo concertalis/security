@@ -238,11 +238,11 @@ func (g *Guard) Middleware() httpx.MiddlewareSpec {
 			return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				state := g.sealedState()
 				if state == nil {
-					writeProblem(w, http.StatusServiceUnavailable, "GUARD_NOT_SEALED", "Service Unavailable")
+					writeProblem(w, req, http.StatusServiceUnavailable, "GUARD_NOT_SEALED", "Service Unavailable")
 					return
 				}
 				if !g.checkRouteSnapshot(state, req.Context(), req) {
-					writeProblem(w, http.StatusServiceUnavailable, "GUARD_ROUTES_CHANGED", "Service Unavailable")
+					writeProblem(w, req, http.StatusServiceUnavailable, "GUARD_ROUTES_CHANGED", "Service Unavailable")
 					return
 				}
 				handler, pattern := state.mux.Handler(req)
@@ -252,7 +252,7 @@ func (g *Guard) Middleware() httpx.MiddlewareSpec {
 				}
 				route, found := state.routes[pattern]
 				if !found {
-					writeProblem(w, http.StatusNotFound, "NOT_FOUND", "Not Found")
+					writeProblem(w, req, http.StatusNotFound, "NOT_FOUND", "Not Found")
 					return
 				}
 				requestState := &requestState{guard: g, request: req, writer: w}
@@ -276,13 +276,13 @@ func (g *Guard) sealingMiddleware() httpx.MiddlewareSpec {
 			return http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 				state := g.sealedState()
 				if state == nil {
-					writeProblem(w, http.StatusServiceUnavailable, "GUARD_NOT_SEALED", "Service Unavailable")
+					writeProblem(w, req, http.StatusServiceUnavailable, "GUARD_NOT_SEALED", "Service Unavailable")
 					return
 				}
 				decision, ok := req.Context().Value(guardDecisionContextKey{}).(string)
 				if !ok || decision == "" {
 					g.reportError(req.Context(), "", ErrRouteMismatch)
-					writeProblem(w, http.StatusInternalServerError, "GUARD_ROUTE_MISMATCH", "Internal Server Error")
+					writeProblem(w, req, http.StatusInternalServerError, "GUARD_ROUTE_MISMATCH", "Internal Server Error")
 					return
 				}
 				_, pattern := state.mux.Handler(req)
@@ -292,7 +292,7 @@ func (g *Guard) sealingMiddleware() httpx.MiddlewareSpec {
 						routeName = route.name
 					}
 					g.reportError(req.Context(), routeName, ErrRouteMismatch)
-					writeProblem(w, http.StatusInternalServerError, "GUARD_ROUTE_MISMATCH", "Internal Server Error")
+					writeProblem(w, req, http.StatusInternalServerError, "GUARD_ROUTE_MISMATCH", "Internal Server Error")
 					return
 				}
 				next.ServeHTTP(w, req)
@@ -381,13 +381,13 @@ func settleUnmatched(w http.ResponseWriter, handler http.Handler, req *http.Requ
 	handler.ServeHTTP(capture, req)
 	if capture.status == http.StatusMethodNotAllowed {
 		copyHeaders(w.Header(), capture.header)
-		writeProblem(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method Not Allowed")
+		writeProblem(w, req, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED", "Method Not Allowed")
 		return
 	}
 	if capture.status == http.StatusNotFound {
 		copyHeaders(w.Header(), capture.header)
 	}
-	writeProblem(w, http.StatusNotFound, "NOT_FOUND", "Not Found")
+	writeProblem(w, req, http.StatusNotFound, "NOT_FOUND", "Not Found")
 }
 
 func copyHeaders(destination, source http.Header) {
@@ -632,7 +632,7 @@ func (g *Guard) serveRoute(w http.ResponseWriter, req *http.Request, next http.H
 	ctx := req.Context()
 	if route.public {
 		if err := g.crossOrigin.Check(req); err != nil {
-			writeProblem(w, http.StatusForbidden, "CSRF_FAILED", "Forbidden")
+			writeProblem(w, req, http.StatusForbidden, "CSRF_FAILED", "Forbidden")
 			return
 		}
 		if !g.checkRateLimit(w, req, route, authState{}) {
@@ -643,7 +643,7 @@ func (g *Guard) serveRoute(w http.ResponseWriter, req *http.Request, next http.H
 	}
 
 	if err := g.crossOrigin.Check(req); err != nil {
-		writeProblem(w, http.StatusForbidden, "CSRF_FAILED", "Forbidden")
+		writeProblem(w, req, http.StatusForbidden, "CSRF_FAILED", "Forbidden")
 		return
 	}
 	state := g.authenticate(ctx, req)
@@ -652,37 +652,37 @@ func (g *Guard) serveRoute(w http.ResponseWriter, req *http.Request, next http.H
 	}
 	if state.err != nil {
 		g.reportError(ctx, route.name, state.err)
-		writeProblem(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal Server Error")
+		writeProblem(w, req, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal Server Error")
 		return
 	}
 	switch state.result.Outcome {
 	case security.AuthAuthenticated:
 	case security.AuthNoCredentials, security.AuthBadCredentials:
-		g.writeUnauthenticated(w)
+		g.writeUnauthenticated(w, req)
 		return
 	default:
 		g.reportError(ctx, route.name, fmt.Errorf("%w: authenticator returned an unknown outcome", security.ErrInvalidAuthResult))
-		writeProblem(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal Server Error")
+		writeProblem(w, req, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal Server Error")
 		return
 	}
 	if state.result.Mechanism == security.MechanismSession && isUnsafeMethod(req.Method) {
 		if !state.hasSession {
-			writeProblem(w, http.StatusForbidden, "CSRF_FAILED", "Forbidden")
+			writeProblem(w, req, http.StatusForbidden, "CSRF_FAILED", "Forbidden")
 			return
 		}
 		ok, failure, csrfErr := g.verifyCSRFToken(req, state.session)
 		switch failure {
 		case 0:
 			if !ok {
-				writeProblem(w, http.StatusForbidden, "CSRF_FAILED", "Forbidden")
+				writeProblem(w, req, http.StatusForbidden, "CSRF_FAILED", "Forbidden")
 				return
 			}
 		case http.StatusRequestEntityTooLarge:
-			writeProblem(w, http.StatusRequestEntityTooLarge, "REQUEST_ENTITY_TOO_LARGE", "Request Entity Too Large")
+			writeProblem(w, req, http.StatusRequestEntityTooLarge, "REQUEST_ENTITY_TOO_LARGE", "Request Entity Too Large")
 			return
 		default:
 			g.reportError(ctx, route.name, csrfErr)
-			writeProblem(w, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal Server Error")
+			writeProblem(w, req, http.StatusInternalServerError, "INTERNAL_ERROR", "Internal Server Error")
 			return
 		}
 	}
@@ -692,7 +692,7 @@ func (g *Guard) serveRoute(w http.ResponseWriter, req *http.Request, next http.H
 			g.reportError(ctx, route.name, err)
 		}
 		if err != nil || !decision.Allowed {
-			writeProblem(w, http.StatusForbidden, "FORBIDDEN", "Forbidden")
+			writeProblem(w, req, http.StatusForbidden, "FORBIDDEN", "Forbidden")
 			return
 		}
 	}
@@ -742,11 +742,11 @@ func (g *Guard) authenticate(ctx context.Context, req *http.Request) authState {
 	return authState{result: security.NoCredentials()}
 }
 
-func (g *Guard) writeUnauthenticated(w http.ResponseWriter) {
+func (g *Guard) writeUnauthenticated(w http.ResponseWriter, req *http.Request) {
 	for _, challenge := range g.challenges {
 		w.Header().Add("WWW-Authenticate", challenge)
 	}
-	writeProblem(w, http.StatusUnauthorized, "UNAUTHENTICATED", "Unauthorized")
+	writeProblem(w, req, http.StatusUnauthorized, "UNAUTHENTICATED", "Unauthorized")
 }
 
 func (g *Guard) checkRateLimit(w http.ResponseWriter, req *http.Request, route sealedRoute, state authState) bool {
@@ -755,7 +755,7 @@ func (g *Guard) checkRateLimit(w http.ResponseWriter, req *http.Request, route s
 	}
 	if !route.hasRateLimit || g.rateStore == nil {
 		g.reportError(req.Context(), route.name, fmt.Errorf("%w: route %q has no configured rate limit", ErrInvalidConfig, route.ratePolicy))
-		writeProblem(w, http.StatusServiceUnavailable, "RATE_LIMIT_UNAVAILABLE", "Service Unavailable")
+		writeProblem(w, req, http.StatusServiceUnavailable, "RATE_LIMIT_UNAVAILABLE", "Service Unavailable")
 		return false
 	}
 	principal := security.Anonymous()
@@ -775,13 +775,13 @@ func (g *Guard) checkRateLimit(w http.ResponseWriter, req *http.Request, route s
 	result, err := g.rateStore.Allow(req.Context(), key, route.rateLimit, g.now())
 	if err != nil {
 		g.reportError(req.Context(), route.name, err)
-		writeProblem(w, http.StatusServiceUnavailable, "RATE_LIMIT_UNAVAILABLE", "Service Unavailable")
+		writeProblem(w, req, http.StatusServiceUnavailable, "RATE_LIMIT_UNAVAILABLE", "Service Unavailable")
 		return false
 	}
 	if !result.Allowed {
 		seconds := max(int64(math.Ceil(result.RetryAfter.Seconds())), int64(1))
 		w.Header().Set("Retry-After", strconv.FormatInt(seconds, 10))
-		writeProblem(w, http.StatusTooManyRequests, "RATE_LIMITED", "Too Many Requests")
+		writeProblem(w, req, http.StatusTooManyRequests, "RATE_LIMITED", "Too Many Requests")
 		return false
 	}
 	return true
@@ -815,6 +815,6 @@ func isUnsafeMethod(method string) bool {
 	}
 }
 
-func writeProblem(w http.ResponseWriter, status int, code, title string) {
-	_ = httpx.NewProblem(status, code, title).WriteTo(w)
+func writeProblem(w http.ResponseWriter, req *http.Request, status int, code, title string) {
+	_ = httpx.NewProblem(status, code, title).WriteTo(req.Context(), w)
 }

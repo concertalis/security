@@ -1,4 +1,4 @@
-github.com/concertalis/http v0.3.0 h1:icGEQRZeKZfgIMTRlV+DTrznS2KLBed5kMRui5G/CU4=
-github.com/concertalis/http v0.3.0/go.mod h1:QHLmGPZanDCE3UwYOIKh/iG62InS8/LX1BExAvE5XrM=
-github.com/concertalis/validator v0.1.1 h1:F5LWbXC+mjv55JGqlq0TJdFs/eiPkRIVsDKHW3E5+xg=
-github.com/concertalis/validator v0.1.1/go.mod h1:xcaLvlZjUwbTuBCCwZ9+Ku8K1B4ARBvgtjh66Huk2Jg=
+github.com/concertalis/http v0.5.0 h1:3znDXPKlDGnmwpFOBEiP8aJ5t7XBvggSh2QCKS2qofQ=
+github.com/concertalis/http v0.5.0/go.mod h1:rSx4SIlPpAvZ5Te7f9cosKd0qXU6FF4odtgB5l/eu+0=
+github.com/concertalis/validator v0.2.0 h1:ObCJ2q/1aEgMq1G1PGZ4uQ5uNf6h8FN8j/H4QN8Aplo=
+github.com/concertalis/validator v0.2.0/go.mod h1:xcaLvlZjUwbTuBCCwZ9+Ku8K1B4ARBvgtjh66Huk2Jg=

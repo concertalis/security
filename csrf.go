@@ -7,9 +7,11 @@ import (
 	"io"
 )
 
-// CSRFToken is an opaque CSRF token bound to one session.
+// CSRFToken is an opaque, non-comparable CSRF token bound to one session.
+// Use Equal to compare tokens.
 type CSRFToken struct {
-	raw [32]byte
+	_   [0]func()
+	raw *[32]byte
 }
 
 // ParseCSRFToken strictly parses a 43 character unpadded base64url token.
@@ -18,22 +20,24 @@ func ParseCSRFToken(encoded string) (CSRFToken, error) {
 	if !ok {
 		return CSRFToken{}, ErrInvalidCSRFToken
 	}
-	return CSRFToken{raw: raw}, nil
+	return CSRFToken{raw: &raw}, nil
 }
 
 // Encode returns the token text.
 func (t CSRFToken) Encode() string {
-	return base64.RawURLEncoding.EncodeToString(t.raw[:])
+	raw := opaqueBytes(t.raw)
+	return base64.RawURLEncoding.EncodeToString(raw[:])
 }
 
 // IsZero reports whether the token is the uninitialized zero value.
 func (t CSRFToken) IsZero() bool {
-	return t.raw == [32]byte{}
+	return opaqueBytes(t.raw) == [32]byte{}
 }
 
 // Equal compares two CSRF tokens in constant time.
 func (t CSRFToken) Equal(other CSRFToken) bool {
-	return subtle.ConstantTimeCompare(t.raw[:], other.raw[:]) == 1
+	a, b := opaqueBytes(t.raw), opaqueBytes(other.raw)
+	return subtle.ConstantTimeCompare(a[:], b[:]) == 1
 }
 
 // String redacts the token.
@@ -66,7 +70,7 @@ func newCSRFToken() (CSRFToken, error) {
 	if err != nil {
 		return CSRFToken{}, err
 	}
-	return CSRFToken{raw: raw}, nil
+	return CSRFToken{raw: &raw}, nil
 }
 
 var (

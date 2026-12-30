@@ -53,7 +53,8 @@ type Edge struct {
 	Evidence   string
 }
 
-// Graph is one deterministic descriptor export.
+// Graph is a read-only snapshot of one deterministic descriptor export.
+// Editing its fields does not update its revision.
 type Graph struct {
 	Revision      string
 	Nodes         []Node

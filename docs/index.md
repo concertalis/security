@@ -3,7 +3,7 @@
 Authentication and authorization for Concertalis applications: who is asking,
 and may they do this?
 
-> **Status: v0.1.0.** The root module and its `testprincipals`, `conformance`
+> **Status: v0.2.0.** The root module and its `testprincipals`, `conformance`
 > and `descriptor` packages, plus the optional `password`, `jwt` and
 > `httpguard` modules, work today. The public contract is in
 > [ADR 0001](adr/0001-public-contract.md). Until v1.0.0 a

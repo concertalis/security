@@ -1359,7 +1359,7 @@ func TestCookieSessionCSRFTokenAndBodyPreservation(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("profile status = %d, body = %s", rec.Code, rec.Body.String())
 	}
-	if profileCalls != 1 || seenPrincipal.ID() != "alice" || !hasSession || seenSession.CSRFToken != session.CSRFToken {
+	if profileCalls != 1 || seenPrincipal.ID() != "alice" || !hasSession || !seenSession.CSRFToken.Equal(session.CSRFToken) {
 		t.Fatalf("profile context principal=%q session=%v hasSession=%v", seenPrincipal.ID(), seenSession.CSRFToken, hasSession)
 	}
 	if seenFieldName != httpguard.DefaultCSRFFormField || seenFieldVal != token {
@@ -1421,7 +1421,7 @@ func TestCookieSessionCSRFTokenAndBodyPreservation(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("header token status = %d, body = %s", rec.Code, rec.Body.String())
 	}
-	if accountCalls != 1 || seenPrincipal.ID() != "alice" || !hasSession || seenSession.CSRFToken != session.CSRFToken {
+	if accountCalls != 1 || seenPrincipal.ID() != "alice" || !hasSession || !seenSession.CSRFToken.Equal(session.CSRFToken) {
 		t.Fatalf("header token handler context principal=%q hasSession=%v", seenPrincipal.ID(), hasSession)
 	}
 
@@ -2271,13 +2271,13 @@ func TestSignInUpdatesCSRFFormFieldForSameContext(t *testing.T) {
 	if beforeValue != "" {
 		t.Fatalf("CSRFFormField before identifying visitor = %q, want empty", beforeValue)
 	}
-	if !hasOldSession || oldSession.CSRFToken != oldStart.CSRFToken {
+	if !hasOldSession || !oldSession.CSRFToken.Equal(oldStart.CSRFToken) {
 		t.Fatal("IdentifyVisitor did not expose the old session")
 	}
 	if oldValue != oldStart.CSRFToken.Encode() {
 		t.Fatalf("CSRFFormField before SignIn = %q, want old token", oldValue)
 	}
-	if newSession.Principal.ID() != "alice" || newSession.CSRFToken == oldStart.CSRFToken {
+	if newSession.Principal.ID() != "alice" || newSession.CSRFToken.Equal(oldStart.CSRFToken) {
 		t.Fatal("SignIn did not rotate to a new token for alice")
 	}
 	if newName != httpguard.DefaultCSRFFormField || newValue != newSession.CSRFToken.Encode() {

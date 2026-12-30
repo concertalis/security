@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -74,6 +75,18 @@ func (s *faultySessionStore) Get(ctx context.Context, key security.SessionKey) (
 }
 
 func (s *faultySessionStore) Update(ctx context.Context, key security.SessionKey, session security.Session) (bool, error) {
+	switch s.fault {
+	case "stale-last-use", "stale-idle-expiry":
+		old, found, err := s.SessionStore.Get(ctx, key)
+		if err != nil || !found {
+			return false, err
+		}
+		if s.fault == "stale-last-use" {
+			session.LastUsedAt = old.LastUsedAt
+		} else {
+			session.IdleExpiresAt = old.IdleExpiresAt
+		}
+	}
 	updated, err := s.SessionStore.Update(ctx, key, session)
 	if err != nil {
 		return updated, err
@@ -159,6 +172,17 @@ func (s *noCleanupSessionStore) Create(ctx context.Context, key security.Session
 	s.entries[key] = session.Principal.ID()
 	s.mu.Unlock()
 	return nil
+}
+
+func (s *noCleanupSessionStore) Replace(ctx context.Context, oldKey, newKey security.SessionKey, session security.Session) (bool, error) {
+	ok, err := s.SessionStore.Replace(ctx, oldKey, newKey, session)
+	if ok {
+		s.mu.Lock()
+		delete(s.entries, oldKey)
+		s.entries[newKey] = session.Principal.ID()
+		s.mu.Unlock()
+	}
+	return ok, err
 }
 
 func (s *noCleanupSessionStore) Delete(ctx context.Context, key security.SessionKey) error {
@@ -286,6 +310,8 @@ func TestSessionStoreConformanceRejectsFaultyStores(t *testing.T) {
 		{name: "missing record reported found", fault: "missing-found-true"},
 		{name: "missing update reported true", fault: "update-missing-true"},
 		{name: "update creates missing record", fault: "update-creates"},
+		{name: "update loses last use", fault: "stale-last-use"},
+		{name: "update loses idle expiry", fault: "stale-idle-expiry"},
 		{name: "delete leaves record", fault: "delete-noop"},
 		{name: "second delete errors", fault: "delete-second-error"},
 		{name: "delete by principal noop", fault: "delete-by-principal-noop"},
@@ -302,10 +328,49 @@ func TestSessionStoreConformanceRejectsFaultyStores(t *testing.T) {
 	t.Run("full store keeps expired sessions", func(t *testing.T) {
 		report := &recordingTB{}
 		conformance.SessionStore(report, newNoCleanupSessionStore())
-		if len(report.failures) == 0 {
-			t.Fatal("SessionStore accepted a full store that did not clean expired sessions")
+		for _, kind := range []string{"absolute", "idle"} {
+			if !strings.Contains(strings.Join(report.failures, "\n"), "sessions past "+kind+" expiry") {
+				t.Errorf("missing %s expiry diagnostic: %v", kind, report.failures)
+			}
 		}
 	})
+}
+
+type chronologicalSessionStore struct{ security.SessionStore }
+
+func (s chronologicalSessionStore) Create(ctx context.Context, key security.SessionKey, session security.Session) error {
+	if !session.ExpiresAt.After(session.CreatedAt) || session.LastUsedAt.Before(session.CreatedAt) {
+		return errors.New("invalid session chronology")
+	}
+	return s.SessionStore.Create(ctx, key, session)
+}
+
+func TestConformanceFixtureCapacityAndChronology(t *testing.T) {
+	for _, capacity := range []int{2, 3} {
+		t.Run(strconv.Itoa(capacity), func(t *testing.T) {
+			sessions, err := security.NewMemorySessionStore(capacity)
+			if err != nil {
+				t.Fatal(err)
+			}
+			limits, err := security.NewMemoryRateLimitStore(capacity)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if capacity == 3 {
+				conformance.SessionStore(t, chronologicalSessionStore{sessions})
+				conformance.RateLimitStore(t, limits)
+				return
+			}
+			sessionReport, limitReport := &recordingTB{}, &recordingTB{}
+			conformance.SessionStore(sessionReport, chronologicalSessionStore{sessions})
+			conformance.RateLimitStore(limitReport, limits)
+			for _, report := range []*recordingTB{sessionReport, limitReport} {
+				if len(report.failures) != 1 || !strings.Contains(report.failures[0], "fixture needs at least three live slots") {
+					t.Errorf("expected a fixture capacity diagnostic, got %v", report.failures)
+				}
+			}
+		})
+	}
 }
 
 func TestRateLimitStoreConformanceRejectsFaultyStores(t *testing.T) {
